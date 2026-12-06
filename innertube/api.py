@@ -1,23 +1,23 @@
 import re
-from typing import Optional
+from typing import Any
 
 from . import models
 from .config import config
 from .models import ClientContext, ResponseContext
 
+type JsonDict = dict[str, Any]
 
-def get_context(client_name: str, /) -> Optional[ClientContext]:
-    context: ClientContext
+
+def get_context(client_name: str, /) -> ClientContext | None:
+    target = client_name.upper()
     for context in config.clients:
-        if context.client_name.upper() == client_name.upper():
+        if context.client_name.upper() == target:
             return context
-
     return None
 
 
-def fingerprint(data: dict, /) -> Optional[models.ResponseFingerprint]:
-    response_context: Optional[ResponseContext] = get_response_context(data)
-
+def fingerprint(data: JsonDict, /) -> models.ResponseFingerprint | None:
+    response_context = get_response_context(data)
     if response_context is None:
         return None
 
@@ -30,65 +30,58 @@ def fingerprint(data: dict, /) -> Optional[models.ResponseFingerprint]:
     )
 
 
-def get_response_context(data: dict, /) -> Optional[ResponseContext]:
-    response_context: Optional[dict] = data.get("responseContext")
-
+def get_response_context(data: JsonDict, /) -> ResponseContext | None:
+    response_context: JsonDict | None = data.get("responseContext")
     if response_context is None:
         return None
 
-    services: dict = {}
-
-    tracker: dict
+    services: dict[str, dict[str, str]] = {}
     for tracker in response_context.get("serviceTrackingParams", ()):
-        param: dict
         for param in tracker.get("params", ()):
             services.setdefault(tracker["service"], {})[param["key"]] = param["value"]
 
-    request_type: Optional[str] = None
-    request_id: Optional[str] = None
-
-    key: str
-    value: str
+    request_type: str | None = None
+    request_id: str | None = None
     for key, value in services.get("CSI", {}).items():
-        match: Optional[re.Match] = re.match(r"Get(.+)_rid", key)
-
-        if match is not None:
+        if match := re.match(r"Get(.+)_rid", key):
             request_type = match.group(1)
             request_id = value
 
+    logged_in_raw = services.get("GFEEDBACK", {}).get("logged_in")
     return ResponseContext(
         function=services.get("CSI", {}).get("yt_fn"),
         browse_id=services.get("GFEEDBACK", {}).get("browse_id"),
         context=services.get("GFEEDBACK", {}).get("context"),
         visitor_data=response_context.get("visitorData"),
-        request=ResponseContext.Request(
-            type=request_type,
-            id=request_id,
-        ),
+        request=ResponseContext.Request(type=request_type, id=request_id),
         client=ResponseContext.Client(
             name=services.get("CSI", {}).get("c"),
             version=services.get("CSI", {}).get("cver"),
         ),
         flags=ResponseContext.Flags(
-            logged_in=(value := services.get("GFEEDBACK", {}).get("logged_in")) and bool(int(value)),
+            logged_in=bool(int(logged_in_raw)) if logged_in_raw is not None else None,
         ),
     )
 
 
-def error(error: dict, /) -> models.Error:
-    return models.Error(code=error["code"], message=error["message"], reason=error["status"])
+def error(err: JsonDict, /) -> models.Error:
+    return models.Error(code=err["code"], message=err["message"], reason=err["status"])
 
 
-def contextualise(client_context: ClientContext, data: dict, visitor_data: Optional[str] = None) -> dict:
+def contextualise(
+    client_context: ClientContext,
+    data: JsonDict,
+    visitor_data: str | None = None,
+) -> JsonDict:
     context_client = client_context.context()
-
     if visitor_data is not None:
         context_client["visitorData"] = visitor_data
 
-    data.setdefault("context", {}).setdefault("client", {}).update(context_client)
+    ctx = data.setdefault("context", {})
+    ctx.setdefault("client", {}).update(context_client)
 
-    if "EMBEDDED" in client_context.client_name.upper():
-        referer = client_context.referer
-        data["context"]["thirdParty"] = {"embedUrl": referer}
+    if "EMBEDDED" in client_context.payload_name.upper():
+        # Preserve any existing thirdParty keys (e.g. embeddedPlayerContext)
+        ctx.setdefault("thirdParty", {}).setdefault("embedUrl", client_context.referer)
 
     return data

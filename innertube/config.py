@@ -1,30 +1,98 @@
 from .models import ClientContext, Config
 
-REFERER_YOUTUBE: str = "https://www.youtube.com/"
-REFERER_YOUTUBE_MUSIC: str = "https://music.youtube.com/"
-REFERER_EMBED_THIRD_PARTY: str = "https://www.reddit.com/"
+REFERER_YOUTUBE = "https://www.youtube.com/"
+REFERER_YOUTUBE_MUSIC = "https://music.youtube.com/"
+REFERER_EMBED_THIRD_PARTY = "https://www.reddit.com/"
 
-config: Config = Config(
+_SAFARI_UA = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+    "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.5 Safari/605.1.15,gzip(gfe)"
+)
+
+config = Config(
     base_url="https://www.youtube.com/youtubei/v1/",
-    clients=[
+    clients=(
         ClientContext(
-            client_id=28,
-            client_name="ANDROID_VR",
-            client_version="1.65.10",
-            user_agent="com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            client_id=101,
+            client_name="VISIONOS",
+            client_version="1.02",
+            device_make="Apple",
+            device_model="RealityDevice17,1",
+            os_name="visionOS",
+            os_version="26.5.23O471",
+            user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+            impersonate_target="safari",
+            require_js_player=False,
+        ),
+        ClientContext(
+            client_id=92,
+            client_name="IOS_PRODUCER",
+            client_version="0.147.945",
+            device_make="Apple",
+            device_model="iPhone16,2",
+            os_name="iPhone",
+            os_version="18.3.2.22D82",
+            user_agent="com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
             impersonate_target=None,
-            device_make="Oculus",
-            device_model="Quest 3",
-            android_sdk_version=32,
-            os_name="Android",
-            os_version="12L",
+            require_js_player=False,
         ),
         ClientContext(
             client_id=5,
             client_name="IOS",
             client_version="21.26.4",
+            device_make="Apple",
+            device_model="iPhone16,2",
+            os_name="iPhone",
+            os_version="18.3.2.22D82",
             user_agent="com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
             api_key="AIzaSyB-63vPrdThhKuerbB2N_l7Kwwcxj6yUAc",
+            impersonate_target="safari_ios",
+            require_js_player=False,
+        ),
+        ClientContext(
+            client_id=3,
+            client_name="ANDROID",
+            client_version="21.26.364",
+            android_sdk_version=30,
+            os_name="Android",
+            os_version="11",
+            user_agent="com.google.android.youtube/21.26.364 (Linux; U; Android 11) gzip",
+            impersonate_target=None,
+            require_js_player=False,
+        ),
+        ClientContext(
+            client_id=7,
+            client_name="TV_SAMSUNG",
+            client_version="5.20260707",
+            device_make="Samsung",
+            device_model="UKS9800",
+            os_name="Tizen",
+            os_version="2.4.0",
+            user_agent="Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1",
+            supports_cookies=True,
+            sts_variant="main",
+        ),
+        ClientContext(
+            client_id=7,
+            client_name="TV_DOWNGRADED",
+            client_version="5.20260707",
+            user_agent="Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+            supports_cookies=True,
+            sts_variant="tcl",
+        ),
+        ClientContext(
+            client_id=7,
+            client_name="TV",
+            client_version="7.20260707.07.00",
+            user_agent="Mozilla/5.0 (ChromiumStylePlatform) Cobalt/25.lts.30.1034943-gold (unlike Gecko), Unknown_TV_Unknown_0/Unknown (Unknown, Unknown)",
+            supports_cookies=True,
+            sts_variant="tcl",
+        ),
+        ClientContext(
+            client_id=75,
+            client_name="TV_SIMPLY",
+            client_version="1.0",
+            sts_variant="tcl",
         ),
         ClientContext(
             client_id=1,
@@ -32,20 +100,27 @@ config: Config = Config(
             client_version="2.20260708.00.00",
             referer=REFERER_YOUTUBE,
             api_key="AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8",
+            supports_cookies=True,
         ),
         ClientContext(
             client_id=1,
             client_name="WEB_SAFARI",
             client_version="2.20260708.00.00",
+            user_agent=_SAFARI_UA,
             referer=REFERER_YOUTUBE,
             impersonate_target="safari",
             api_key="AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8",
+            supports_cookies=True,
         ),
         ClientContext(
             client_id=56,
             client_name="WEB_EMBEDDED",
             client_version="2.20260708.00.00",
+            user_agent=_SAFARI_UA,
             referer=REFERER_EMBED_THIRD_PARTY,
+            impersonate_target="safari",
+            api_key="AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8",
+            supports_cookies=True,
         ),
         ClientContext(
             client_id=67,
@@ -53,12 +128,24 @@ config: Config = Config(
             client_version="1.20260707.12.00",
             referer=REFERER_YOUTUBE_MUSIC,
             api_key="AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30",
+            supports_cookies=True,
         ),
         ClientContext(
-            client_id=7,
-            client_name="TV",
-            client_version="7.20260114.12.00",
-            user_agent="Mozilla/5.0 (ChromiumStylePlatform) Cobalt/25.lts.30.1034943-gold (unlike Gecko), Unknown_TV_Unknown_0/Unknown (Unknown, Unknown)",
+            client_id=62,
+            client_name="WEB_CREATOR",
+            client_version="1.20260708.06.00",
+            referer=REFERER_YOUTUBE,
+            api_key="AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8",
+            supports_cookies=True,
         ),
-    ],
+        ClientContext(
+            client_id=2,
+            client_name="MWEB",
+            client_version="2.20260708.05.00",
+            user_agent="Mozilla/5.0 (iPad; CPU OS 16_7_10 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1,gzip(gfe)",
+            referer="https://m.youtube.com/",
+            impersonate_target="safari",
+            supports_cookies=True,
+        ),
+    ),
 )

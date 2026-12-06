@@ -1,93 +1,99 @@
 import dataclasses
-import re
-from typing import List, Optional, Union
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
 
 import mediate
 from curl_cffi import requests
 
 from . import api, utils
-from .adaptor import InnerTubeAdaptor
+from .adaptor import CookieSource, InnerTubeAdaptor, load_cookie_jar
 from .enums import Endpoint
 from .locale import Locale
 from .models import ClientContext
 from .pot import PoTokenProvider
-from .protocols import Adaptor
+from .sentinels import AUTO, UNSET
 from .sts import StsResolver
+
+type ProxyConfig = str | dict[str, str]
 
 _sts_resolver = StsResolver()
 
 
-@dataclasses.dataclass
+@dataclasses.dataclass(slots=True)
 class Client:
-    adaptor: Adaptor
-
+    adaptor: InnerTubeAdaptor
     middleware: mediate.Middleware = dataclasses.field(default_factory=mediate.Middleware, repr=False, init=False)
 
     def __call__(
-        self, endpoint: str, params: Optional[dict] = None, body: Optional[dict] = None, po_token: Optional[str] = None
-    ) -> dict:
+        self,
+        endpoint: str,
+        params: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None,
+        po_token: str | None = None,
+        *,
+        context_override: ClientContext | None = None,
+    ) -> dict[str, Any]:
         @self.middleware.bind
-        def process(data: dict, /) -> dict:
+        def process(data: dict[str, Any], /) -> dict[str, Any]:
             return data
 
-        response: dict = process(self.adaptor.dispatch(endpoint, params=params, body=body, po_token=po_token))
-
-        response.pop("responseContext")
-
+        response = process(
+            self.adaptor.dispatch(
+                endpoint,
+                params=params,
+                body=body,
+                po_token=po_token,
+                context_override=context_override,
+            )
+        )
+        response.pop("responseContext", None)
         return response
 
 
-@dataclasses.dataclass(init=False)
+@dataclasses.dataclass(init=False, slots=True)
 class InnerTube(Client):
     def __init__(
         self,
-        client_name: str,
-        client_version: Optional[str] = None,
+        client_name: str = "VISIONOS",
+        client_version: str | UNSET = UNSET,
         *,
-        api_key: Optional[str] = None,
-        user_agent: Optional[str] = None,
-        referer: Optional[str] = None,
-        locale: Optional[Locale] = None,
+        api_key: str | None | UNSET = UNSET,
+        user_agent: str | None | UNSET = UNSET,
+        referer: str | None | UNSET = UNSET,
+        locale: Locale | None | UNSET = UNSET,
         auto: bool = True,
-        proxy: Optional[Union[str, dict]] = None,
-        pot_provider_url: str = "http://127.0.0.1:4416",
+        proxy: ProxyConfig | None = None,
+        cookies: CookieSource | None = None,
+        pot_provider_url: str | None = None,
     ) -> None:
-        if client_name is None:
+        if not client_name:
             raise ValueError("Precondition failed: Missing client name")
 
-        kwargs: dict = utils.filter(
-            dict(
-                client_name=client_name,
-                client_version=client_version,
-                api_key=api_key,
-                user_agent=user_agent,
-                referer=referer,
-                locale=locale,
-            )
-        )
+        overrides: dict[str, Any] = {
+            k: v
+            for k, v in {
+                "client_version": client_version,
+                "api_key": api_key,
+                "user_agent": user_agent,
+                "referer": referer,
+                "locale": locale,
+            }.items()
+            if v is not UNSET
+        }
 
-        context: ClientContext
-
-        auto_context: Optional[ClientContext]
         if auto and (auto_context := api.get_context(client_name)):
-            context = dataclasses.replace(auto_context, **kwargs)
+            context = dataclasses.replace(auto_context, **overrides)
         else:
-            if client_version is None:
+            if client_version is UNSET:
                 raise ValueError("Precondition failed: Missing client version")
+            context = ClientContext(client_name=client_name, **overrides)
 
-            context = ClientContext(**kwargs)
-
-        if proxy is not None:
-            if isinstance(proxy, str):
-                proxies = {"http": proxy, "https": proxy}
-            else:
-                proxies = proxy
-        else:
-            proxies = None
-
+        proxies = {"http": proxy, "https": proxy} if isinstance(proxy, str) else proxy
+        cookie_jar = load_cookie_jar(cookies) if cookies is not None else None
         session = requests.Session(
             impersonate=context.impersonate,
             proxies=proxies,
+            cookies=cookie_jar if context.supports_cookies else None,
         )
 
         pot_provider = PoTokenProvider(base_url=pot_provider_url) if pot_provider_url else None
@@ -97,171 +103,140 @@ class InnerTube(Client):
                 context=context,
                 session=session,
                 pot_provider=pot_provider,
+                cookies=cookie_jar,
             )
         )
 
-    def config(self) -> dict:
-        return self(Endpoint.CONFIG)
+    def _call_player(
+        self,
+        video_id: str,
+        *,
+        ctx: ClientContext,
+        params: str | None = None,
+        signature_timestamp: int | None | AUTO = AUTO,
+        po_token: str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "videoId": video_id,
+            "contentCheckOk": True,
+            "racyCheckOk": True,
+        }
+        if params is not None:
+            body["params"] = params
 
-    def guide(self) -> dict:
-        return self(Endpoint.GUIDE)
+        sts: int | None
+        if signature_timestamp is not AUTO:
+            sts = signature_timestamp
+        elif ctx.require_js_player:
+            sts = _sts_resolver.get_sts(
+                variant=ctx.sts_variant,
+                impersonate=ctx.impersonate,
+                proxies=self.adaptor.proxies,
+            )
+        else:
+            sts = None
+
+        content_playback_context: dict[str, Any] = {"html5Preference": "HTML5_PREF_WANTS"}
+        if sts is not None:
+            content_playback_context["signatureTimestamp"] = sts
+
+        body["playbackContext"] = {"contentPlaybackContext": content_playback_context}
+        override = ctx if ctx is not self.adaptor.context else None
+        return self(Endpoint.PLAYER, body=body, po_token=po_token, context_override=override)
 
     def player(
         self,
         video_id: str,
         *,
-        params: Optional[str] = None,
-        signature_timestamp: Optional[int] = None,
-    ) -> dict:
-        # Bootstrap session cookies - experimental, not required
-        # if "WEB" in self.adaptor.context.client_name.upper() and not self.adaptor.session.cookies:
-        #     bootstrap_url = f"https://www.youtube.com/watch?v={video_id}&bpctr=9999999999&has_verified=1"
-        #     try:
-        #         resp = self.adaptor.session.get(bootstrap_url, headers=self.adaptor.context.headers(), timeout=10.0)
-        #
-        #         visitor_match = re.search(r'["\']VISITOR_DATA["\']\s*:\s*["\']([^"\']+)["\']', resp.text)
-        #         if visitor_match:
-        #             visitor_data = visitor_match.group(1)
-        #             visitor_data = visitor_data.encode().decode("unicode_escape")
-        #             self.adaptor.session.headers["X-Goog-Visitor-Id"] = visitor_data
-        #     except Exception:
-        #         pass
+        params: str | None = None,
+        signature_timestamp: int | None | AUTO = AUTO,
+        allow_fallbacks: bool = True,
+    ) -> dict[str, Any]:
+        ctx = self.adaptor.context
+        response = self._call_player(
+            video_id,
+            ctx=ctx,
+            params=params,
+            signature_timestamp=signature_timestamp,
+        )
+        if not allow_fallbacks:
+            return response
 
-        is_embedded = self.adaptor.context.payload_name == "WEB_EMBEDDED_PLAYER"
-        encrypted_host_flags = None
-        embedded_player_context = None
+        playability = response.get("playabilityStatus", {})
+        status = playability.get("status", "")
+        reason = playability.get("reason", "").lower()
 
-        if is_embedded:
-            embed_url = f"https://www.youtube.com/embed/{video_id}?html5=1"
+        # VISIONOS -> IOS_PRODUCER fallback
+        if ctx.client_name.upper() == "VISIONOS" and status in ("UNPLAYABLE", "ERROR"):
+            if ios_producer := api.get_context("IOS_PRODUCER"):
+                fallback = self._call_player(
+                    video_id,
+                    ctx=dataclasses.replace(ios_producer, locale=ctx.locale),
+                    params=params,
+                    signature_timestamp=None,
+                )
+                if fallback.get("playabilityStatus", {}).get("status") == "OK":
+                    return fallback
+
+        # Optional PO token retry for IP bot check
+        is_bot_check = status == "LOGIN_REQUIRED" and (
+            "not a bot" in reason or ("confirm" in reason and "age" not in reason)
+        )
+        if is_bot_check and self.adaptor.pot_provider is not None:
+            self.adaptor.ensure_visitor_data()
+            mock_ctx = {"client": ctx.context()}
+            if self.adaptor.visitor_data:
+                mock_ctx["client"]["visitorData"] = self.adaptor.visitor_data
+            proxy_url = (self.adaptor.proxies or {}).get("https") or (self.adaptor.proxies or {}).get("http")
             try:
-                headers = self.adaptor.context.headers()
-                resp = self.adaptor.session.get(embed_url, headers=headers, timeout=10.0)
-
-                ehf_match = re.search(r'["\']encryptedHostFlags["\']\s*:\s*["\']([^"\']+)["\']', resp.text)
-                if ehf_match:
-                    encrypted_host_flags = ehf_match.group(1).encode().decode("unicode_escape")
-
-                epc_match = re.search(r'["\']embeddedPlayerEncryptedContext["\']\s*:\s*["\']([^"\']+)["\']', resp.text)
-                if epc_match:
-                    embedded_player_context = epc_match.group(1).encode().decode("unicode_escape")
+                po_token = self.adaptor.pot_provider.get_po_token(
+                    content_binding=video_id,
+                    innertube_context=mock_ctx,
+                    proxy=proxy_url,
+                )
+                return self._call_player(
+                    video_id,
+                    ctx=ctx,
+                    params=params,
+                    signature_timestamp=signature_timestamp,
+                    po_token=po_token,
+                )
             except Exception:
                 pass
 
-        body = {
-            "videoId": video_id,
-            "contentCheckOk": True,
-            "racyCheckOk": True,
-        }
-
-        if params is not None:
-            body["params"] = params
-
-        needs_sts = self.adaptor.context.payload_name in ("WEB", "WEB_REMIX", "TVHTML5", "WEB_EMBEDDED_PLAYER")
-
-        if signature_timestamp is None and needs_sts:
-            signature_timestamp = _sts_resolver.get_sts(impersonate=self.adaptor.context.impersonate)
-
-        playback_context = {"contentPlaybackContext": {"html5Preference": "HTML5_PREF_WANTS"}}
-        if signature_timestamp is not None:
-            playback_context["contentPlaybackContext"]["signatureTimestamp"] = signature_timestamp
-
-        if is_embedded:
-            if encrypted_host_flags:
-                playback_context["contentPlaybackContext"]["encryptedHostFlags"] = encrypted_host_flags
-
-            if embedded_player_context:
-                body.setdefault("context", {}).setdefault("thirdParty", {}).update(
-                    {
-                        "embeddedPlayerContext": {
-                            "embeddedPlayerEncryptedContext": embedded_player_context,
-                            "ancestorOriginsSupported": False,
-                        }
-                    }
-                )
-
-        body["playbackContext"] = playback_context
-
-        response = self(Endpoint.PLAYER, body=body)
-
-        playability_status = response.get("playabilityStatus", {})
-        status = playability_status.get("status")
-
-        is_age_gated = "confirm your age" in playability_status.get("reason", "").lower() or status in (
-            "AGE_CHECK_REQUIRED",
-            "AGE_VERIFICATION_REQUIRED",
+        # Age gate -> pure-Innertube cookie-authenticated clients (WEB / TV_SAMSUNG / WEB_CREATOR)
+        is_age_gated = (
+            bool(playability.get("desktopLegacyAgeGateReason"))
+            or "confirm your age" in reason
+            or "age-restricted" in reason
+            or status in ("AGE_CHECK_REQUIRED", "AGE_VERIFICATION_REQUIRED")
         )
-
-        if is_age_gated and self.adaptor.context.client_name != "WEB_EMBEDDED":
-            embedded_context = api.get_context("WEB_EMBEDDED")
-            if embedded_context:
-                self.adaptor.set_context(embedded_context)
-                return self.player(video_id, params=params, signature_timestamp=signature_timestamp)
-
-        # is_bot_challenged = status == "LOGIN_REQUIRED" and "confirm" in playability_status.get("reason", "").lower()
-        #
-        # if is_bot_challenged and self.adaptor.pot_provider is not None:
-        #     visitor_data = self.adaptor.session.headers.get("X-Goog-Visitor-Id")
-        #
-        #     mock_context = {"client": self.adaptor.context.context()}
-        #     if visitor_data:
-        #         mock_context["client"]["visitorData"] = visitor_data
-        #
-        #     try:
-        #         po_token = self.adaptor.pot_provider.get_po_token(
-        #             content_binding=video_id, innertube_context=mock_context
-        #         )
-        #         if po_token:
-        #             return self(Endpoint.PLAYER, body=body, po_token=po_token)
-        #     except Exception:
-        #         pass
+        if is_age_gated and self.adaptor.is_authenticated:
+            for client_id in ("WEB", "TV_SAMSUNG", "WEB_CREATOR"):
+                if ctx.client_name.upper() == client_id:
+                    continue
+                if alt_ctx := api.get_context(client_id):
+                    alt_resp = self._call_player(
+                        video_id,
+                        ctx=dataclasses.replace(alt_ctx, locale=ctx.locale),
+                        params=params,
+                        signature_timestamp=AUTO,
+                    )
+                    if alt_resp.get("playabilityStatus", {}).get("status") == "OK":
+                        return alt_resp
 
         return response
 
-    def browse(
-        self,
-        browse_id: Optional[str] = None,
-        *,
-        params: Optional[str] = None,
-        continuation: Optional[str] = None,
-    ) -> dict:
-        return self(
-            Endpoint.BROWSE,
-            body=utils.filter(
-                dict(
-                    browseId=browse_id,
-                    params=params,
-                    continuation=continuation,
-                )
-            ),
-        )
-
-    def search(
-        self,
-        query: Optional[str] = None,
-        *,
-        params: Optional[str] = None,
-        continuation: Optional[str] = None,
-    ) -> dict:
-        return self(
-            Endpoint.SEARCH,
-            body=utils.filter(
-                dict(
-                    query=query or "",
-                    params=params,
-                    continuation=continuation,
-                )
-            ),
-        )
-
     def next(
         self,
-        video_id: Optional[str] = None,
-        playlist_id: Optional[str] = None,
+        video_id: str | None = None,
+        playlist_id: str | None = None,
         *,
-        params: Optional[str] = None,
-        index: Optional[int] = None,
-        continuation: Optional[str] = None,
-    ) -> dict:
+        params: str | None = None,
+        index: int | None = None,
+        continuation: str | None = None,
+        context_override: ClientContext | None = None,
+    ) -> dict[str, Any]:
         return self(
             Endpoint.NEXT,
             body=utils.filter(
@@ -273,44 +248,25 @@ class InnerTube(Client):
                     continuation=continuation,
                 )
             ),
+            context_override=context_override,
         )
 
-    def get_transcript(
-        self,
-        params: str,
-    ) -> dict:
-        return self(
-            Endpoint.GET_TRANSCRIPT,
-            body=utils.filter(
-                dict(
-                    params=params,
-                )
-            ),
+    def video_metadata(self, video_id: str) -> dict[str, Any]:
+        web_ctx = api.get_context("WEB")
+        next_override = (
+            dataclasses.replace(web_ctx, locale=self.adaptor.context.locale)
+            if web_ctx and self.adaptor.context.client_name.upper() != "WEB"
+            else None
         )
+        next_body = {"videoId": video_id, "contentCheckOk": True, "racyCheckOk": True}
 
-    def music_get_search_suggestions(
-        self,
-        input: Optional[str] = None,
-    ) -> dict:
-        return self(
-            Endpoint.MUSIC_GET_SEARCH_SUGGESTIONS,
-            body=dict(
-                input=input or "",
-            ),
-        )
+        # On first authenticated call, run /next first so responseContext populates datasyncId (Brand Accounts)
+        if self.adaptor.is_authenticated and self.adaptor.data_sync_id is None:
+            next_data = self(Endpoint.NEXT, body=next_body, context_override=next_override)
+            player_data = self.player(video_id)
+            return {"player": player_data, "next": next_data}
 
-    def music_get_queue(
-        self,
-        *,
-        video_ids: Optional[List[str]] = None,
-        playlist_id: Optional[str] = None,
-    ) -> dict:
-        return self(
-            Endpoint.MUSIC_GET_QUEUE,
-            body=utils.filter(
-                dict(
-                    playlistId=playlist_id,
-                    videoIds=video_ids or (None,),
-                )
-            ),
-        )
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            player_future = pool.submit(self.player, video_id)
+            next_future = pool.submit(self, Endpoint.NEXT, body=next_body, context_override=next_override)
+            return {"player": player_future.result(), "next": next_future.result()}

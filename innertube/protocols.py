@@ -1,4 +1,4 @@
-from typing import Optional, Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 
 @runtime_checkable
@@ -7,7 +7,8 @@ class Adaptor(Protocol):
         self,
         endpoint: str,
         *,
-        params: Optional[dict] = None,
-        body: Optional[dict] = None
-    ) -> dict:
+        params: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None,
+        po_token: str | None = None,
+    ) -> dict[str, Any]:
         raise NotImplementedError

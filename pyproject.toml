@@ -1,9 +1,9 @@
 [project]
 name = "innertube"
-version = "2.2.1"
+version = "2.3.0"
 description = "Python Client for Google's Private InnerTube API. Works with Youtube, YouTube Music and more!"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.15"
 license = { text = "MIT" }
 authors = [
     { name = "Tom Bulled", email = "26026015+tombulled@users.noreply.github.com" },
@@ -15,8 +15,8 @@ classifiers = [
     "License :: OSI Approved :: MIT License",
 ]
 dependencies = [
-    "curl-cffi>=0.15.0",
-    "httpx2>=2.7.0",
+    "curl-cffi>=0.17.0",
+    "httpx2>=2.18.0",
     "mediate>=0.1.8",
 ]
 
@@ -26,9 +26,9 @@ Repository = "https://github.com/tombulled/innertube"
 
 [dependency-groups]
 dev = [
-    "pytest>=7.1.1",
+    "pytest>=9.2.0",
     "Flask>=2.1.2",
-    "pyrefly>=1.0.0",
+    "pyrefly>=1.5.2",
 ]
 
 [build-system]
